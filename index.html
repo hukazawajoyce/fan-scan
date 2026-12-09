@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掃 FAN 查連線</title>
+<!--
+  電表核對 Bot 的 FAN 掃描頁（LIFF）。圖文選單「掃 FAN 查連線」開這頁 →
+  直接開 LINE 的 QR 掃描器（liff.scanCodeV2）→ 掃到的文字用 liff.sendMessages 送進跟 Bot 的聊天室 →
+  Bot（core/line_bot.py → core/fan_status.py）照「收到 FAN 序號文字」的流程回覆連線狀態，然後這頁自己關掉。
+  這頁不含任何密鑰，LIFF ID 是公開資訊，可以放在公開網站（GitHub Pages 等）。
+-->
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  body { font-family: sans-serif; text-align: center; padding: 40px 20px; color: #333; }
+  button { font-size: 20px; padding: 14px 28px; border: 0; border-radius: 8px; background: #06c755; color: #fff; }
+  #msg { margin: 24px 0; font-size: 18px; white-space: pre-line; }
+</style>
+</head>
+<body>
+<div id="msg">開啟掃描器中…</div>
+<button id="again" style="display:none">再掃一次</button>
+<script>
+const LIFF_ID = "2013082168-dpHxCGNU";   // LINE Developers → LINE Login channel → LIFF 分頁
+const msg = document.getElementById("msg");
+const again = document.getElementById("again");
+
+async function scan() {
+  again.style.display = "none";
+  msg.textContent = "請對準 FAN 標籤上的 QR code";
+  try {
+    const result = await liff.scanCodeV2();
+    const text = (result && result.value || "").trim();
+    if (!text) { msg.textContent = "沒有掃到內容"; again.style.display = ""; return; }
+    await liff.sendMessages([{ type: "text", text: text }]);
+    msg.textContent = "已送出：" + text + "\nBot 會回覆連線狀態";
+    setTimeout(() => liff.closeWindow(), 800);
+  } catch (err) {
+    msg.textContent = "掃描失敗：" + (err && err.message || err) + "\n可以改用拍照，或直接打序號給 Bot";
+    again.style.display = "";
+  }
+}
+
+again.onclick = scan;
+liff.init({ liffId: LIFF_ID })
+  .then(() => {
+    if (!liff.isInClient()) { msg.textContent = "請從 LINE 裡跟 Bot 的聊天室打開這頁"; return; }
+    scan();
+  })
+  .catch(err => { msg.textContent = "LIFF 初始化失敗：" + err.message; });
+</script>
+</body>
+</html>
