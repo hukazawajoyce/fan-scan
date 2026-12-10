@@ -2,52 +2,153 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>掃 FAN 查連線</title>
 <!--
   電表核對 Bot 的 FAN 掃描頁（LIFF）。圖文選單「掃 FAN 查連線」開這頁 →
-  直接開 LINE 的 QR 掃描器（liff.scanCodeV2）→ 掃到的文字用 liff.sendMessages 送進跟 Bot 的聊天室 →
-  Bot（core/line_bot.py → core/fan_status.py）照「收到 FAN 序號文字」的流程回覆連線狀態，然後這頁自己關掉。
-  這頁不含任何密鑰，LIFF ID 是公開資訊，可以放在公開網站（GitHub Pages 等）。
+  頁面自己開後鏡頭掃 QR code（可開手電筒）→ 掃到的文字用 liff.sendMessages 送進跟 Bot 的聊天室 →
+  Bot（core/line_bot.py → core/fan_status.py）回覆連線狀態，這頁自己關掉。
+  2026-12-10：原本用 liff.scanCodeV2（LINE 內建掃描器，沒有手電筒），改成頁面自己掃才能開手電筒；
+  相機打不開時自動退回 LINE 內建掃描器。手電筒只有手機/瀏覽器支援時才會出現（多數 Android 可以，iPhone 可能不行）。
+  這頁不含任何密鑰，LIFF ID 是公開資訊，可以放在公開網站（GitHub Pages）。改完要重新上傳到 GitHub 的 fan-scan。
 -->
 <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
 <style>
-  body { font-family: sans-serif; text-align: center; padding: 40px 20px; color: #333; }
-  button { font-size: 20px; padding: 14px 28px; border: 0; border-radius: 8px; background: #06c755; color: #fff; }
-  #msg { margin: 24px 0; font-size: 18px; white-space: pre-line; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family: sans-serif; }
+  #video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #frame { position: fixed; left: 50%; top: 42%; width: 64vw; height: 64vw; transform: translate(-50%, -50%);
+           border: 3px solid #06c755; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); }
+  #msg { position: fixed; left: 0; right: 0; top: 16px; text-align: center; font-size: 18px; padding: 0 16px;
+         white-space: pre-line; text-shadow: 0 1px 3px #000; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 28px; display: flex; justify-content: center; gap: 16px; }
+  button { font-size: 18px; padding: 14px 22px; border: 0; border-radius: 30px; background: rgba(255,255,255,.9); color: #222; }
+  button.on { background: #ffd400; }
+  .hide { display: none !important; }
 </style>
 </head>
 <body>
-<div id="msg">開啟掃描器中…</div>
-<button id="again" style="display:none">再掃一次</button>
+<video id="video" playsinline muted></video>
+<div id="frame" class="hide"></div>
+<div id="msg">開啟相機中…</div>
+<div id="bar">
+  <button id="torch" class="hide">🔦 開手電筒</button>
+  <button id="again" class="hide">再掃一次</button>
+</div>
+<canvas id="canvas" class="hide"></canvas>
 <script>
 const LIFF_ID = "2013082168-dpHxCGNU";   // LINE Developers → LINE Login channel → LIFF 分頁
-const msg = document.getElementById("msg");
-const again = document.getElementById("again");
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d", { willReadFrequently: true });
+let stream = null, track = null, torchOn = false, done = false;
+const detector = ("BarcodeDetector" in window) ? new BarcodeDetector({ formats: ["qr_code"] }) : null;
 
-async function scan() {
-  again.style.display = "none";
-  msg.textContent = "請對準 FAN 標籤上的 QR code";
+function say(text) { $("msg").textContent = text; }
+
+async function send(text) {
+  done = true;
+  stopCamera();
+  say("已掃到：" + text + "\n送出中…");
   try {
-    const result = await liff.scanCodeV2();
-    const text = (result && result.value || "").trim();
-    if (!text) { msg.textContent = "沒有掃到內容"; again.style.display = ""; return; }
     await liff.sendMessages([{ type: "text", text: text }]);
-    msg.textContent = "已送出：" + text + "\nBot 會回覆連線狀態";
+    say("已送出：" + text + "\nBot 會回覆連線狀態");
     setTimeout(() => liff.closeWindow(), 800);
   } catch (err) {
-    msg.textContent = "掃描失敗：" + (err && err.message || err) + "\n可以改用拍照，或直接打序號給 Bot";
-    again.style.display = "";
+    say("送出失敗：" + (err && err.message || err) + "\n請直接把序號打給 Bot");
+    $("again").classList.remove("hide");
   }
 }
 
-again.onclick = scan;
+function stopCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = track = null;
+  torchOn = false;
+  $("torch").classList.add("hide");
+  $("frame").classList.add("hide");
+}
+
+async function decodeFrame() {
+  if (detector) {
+    const codes = await detector.detect(video);
+    return codes.length ? codes[0].rawValue : "";
+  }
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return "";
+  // 只解中間方框附近，縮小一點比較快
+  const size = Math.min(w, h), scale = Math.min(1, 640 / size);
+  canvas.width = canvas.height = Math.round(size * scale);
+  ctx.drawImage(video, (w - size) / 2, (h - size) / 2, size, size, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "dontInvert" });
+  return code ? code.data : "";
+}
+
+async function loop() {
+  if (done || !stream) return;
+  try {
+    const text = (await decodeFrame() || "").trim();
+    if (text) return send(text);
+  } catch (e) { /* 這一格解不出來就換下一格 */ }
+  setTimeout(loop, 120);
+}
+
+async function setTorch(on) {
+  try {
+    await track.applyConstraints({ advanced: [{ torch: on }] });
+    torchOn = on;
+    $("torch").textContent = on ? "🔦 關手電筒" : "🔦 開手電筒";
+    $("torch").classList.toggle("on", on);
+  } catch (err) {
+    say("這支手機不支援從網頁開手電筒");
+    $("torch").classList.add("hide");
+  }
+}
+
+async function startCamera() {
+  done = false;
+  $("again").classList.add("hide");
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+  });
+  video.srcObject = stream;
+  await video.play();
+  track = stream.getVideoTracks()[0];
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  if (caps.torch) $("torch").classList.remove("hide");
+  $("frame").classList.remove("hide");
+  say("請把 FAN 標籤上的 QR code 對準綠框");
+  loop();
+}
+
+// 頁面自己開相機失敗（舊版 LINE、沒給權限）就退回 LINE 內建掃描器
+async function fallbackScan() {
+  say("改用 LINE 內建掃描器…");
+  try {
+    const result = await liff.scanCodeV2();
+    const text = (result && result.value || "").trim();
+    if (text) return send(text);
+    say("沒有掃到內容");
+  } catch (err) {
+    say("掃描失敗：" + (err && err.message || err) + "\n可以改傳 QR code 照片，或直接打序號給 Bot");
+  }
+  $("again").classList.remove("hide");
+}
+
+async function begin() {
+  try { await startCamera(); }
+  catch (err) { stopCamera(); await fallbackScan(); }
+}
+
+$("torch").onclick = () => setTorch(!torchOn);
+$("again").onclick = begin;
+
 liff.init({ liffId: LIFF_ID })
   .then(() => {
-    if (!liff.isInClient()) { msg.textContent = "請從 LINE 裡跟 Bot 的聊天室打開這頁"; return; }
-    scan();
+    if (!liff.isInClient()) { say("請從 LINE 裡跟 Bot 的聊天室打開這頁"); return; }
+    begin();
   })
-  .catch(err => { msg.textContent = "LIFF 初始化失敗：" + err.message; });
+  .catch(err => say("LIFF 初始化失敗：" + err.message));
 </script>
 </body>
 </html>
